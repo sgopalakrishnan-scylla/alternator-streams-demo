@@ -1,0 +1,738 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ScyllaDB Alternator Streams Demo</title>
+<style>
+  :root {
+    --bg:       #f4f5f7;
+    --surface:  #ffffff;
+    --border:   #e2e4e9;
+    --accent:   #0969da;
+    --insert:   #16a34a;
+    --stream:   #7c3aed;
+    --warn:     #ca8a04;
+    --danger:   #dc2626;
+    --text:     #1f2328;
+    --muted:    #656d76;
+    --mono:     'JetBrains Mono', 'Fira Code', 'Cascadia Code', monospace;
+  }
+  * { margin:0; padding:0; box-sizing:border-box; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--mono);
+    font-size: 13px;
+    line-height: 1.55;
+    padding: 20px 24px;
+  }
+
+  /* ── header ── */
+  header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 20px;
+    padding-bottom: 16px;
+    border-bottom: 1px solid var(--border);
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+  header h1 {
+    font-size: 18px;
+    font-weight: 700;
+    letter-spacing: .5px;
+  }
+  header h1 span { color: var(--accent); }
+  .header-controls {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+  }
+  .status {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .dot {
+    width: 8px; height: 8px;
+    border-radius: 50%;
+    background: var(--insert);
+    animation: pulse 1.6s ease-in-out infinite;
+  }
+  .dot.paused { background: var(--muted); animation: none; }
+  @keyframes pulse { 0%,100%{opacity:.4} 50%{opacity:1} }
+
+  /* ── toggle button ── */
+  .toggle-btn {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 14px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--surface);
+    color: var(--text);
+    font-family: var(--mono);
+    font-size: 12px;
+    cursor: pointer;
+    transition: all .2s;
+    user-select: none;
+  }
+  .toggle-btn:hover { border-color: var(--accent); color: var(--accent); }
+  .toggle-btn.active { border-color: var(--insert); color: var(--insert); }
+  .toggle-btn .icon { font-size: 14px; }
+
+  /* ── panels ── */
+  .panel {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    margin-bottom: 18px;
+    overflow: hidden;
+    box-shadow: 0 1px 3px rgba(0,0,0,.06);
+  }
+  .panel-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 10px 16px;
+    border-bottom: 1px solid var(--border);
+    font-weight: 600;
+    font-size: 13px;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .panel-head .label { display:flex; align-items:center; gap:8px; }
+  .badge {
+    display: inline-block;
+    padding: 2px 8px;
+    border-radius: 4px;
+    font-size: 11px;
+    font-weight: 700;
+  }
+  .badge-stream { background: rgba(124,58,237,.1); color: var(--stream); }
+  .badge-insert { background: rgba(22,163,74,.1);  color: var(--insert); }
+  .badge-status { background: rgba(202,138,4,.1);  color: var(--warn); }
+  .badge-order  { background: rgba(9,105,218,.1);  color: var(--accent); }
+  .count { font-size: 12px; color: var(--muted); }
+
+  .panel-body {
+    padding: 0;
+    max-height: 32vh;
+    overflow-y: auto;
+  }
+  .panel-body pre {
+    padding: 12px 16px;
+    white-space: pre;
+    overflow-x: auto;
+    font-family: var(--mono);
+    font-size: 12px;
+    line-height: 1.6;
+    color: var(--text);
+    tab-size: 4;
+  }
+
+  /* ── order analysis ── */
+  .order-stats {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+    gap: 12px;
+    padding: 14px 16px;
+  }
+  .stat-card {
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 12px 14px;
+  }
+  .stat-card .stat-label {
+    font-size: 10px;
+    text-transform: uppercase;
+    letter-spacing: .8px;
+    color: var(--muted);
+    margin-bottom: 4px;
+  }
+  .stat-card .stat-value {
+    font-size: 22px;
+    font-weight: 700;
+  }
+  .stat-card .stat-detail {
+    font-size: 11px;
+    color: var(--muted);
+    margin-top: 2px;
+  }
+  .good { color: var(--insert); }
+  .warn { color: var(--warn); }
+  .bad  { color: var(--danger); }
+
+  .order-sequence {
+    padding: 10px 16px 14px;
+    overflow-x: auto;
+  }
+  .order-sequence .seq-label {
+    font-size: 11px;
+    color: var(--muted);
+    margin-bottom: 6px;
+  }
+  .seq-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 3px;
+  }
+  .seq-cell {
+    width: 26px; height: 22px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 3px;
+    font-size: 9px;
+    font-weight: 600;
+  }
+  .seq-cell.in-order   { background: rgba(22,163,74,.12);  color: var(--insert); }
+  .seq-cell.out-order  { background: rgba(220,38,38,.1);   color: var(--danger); }
+  .seq-cell.missing    { background: rgba(101,109,118,.1);  color: var(--muted);  }
+
+  .pk-heatmap-row {
+    margin-bottom: 8px;
+  }
+  .pk-heatmap-label {
+    font-size: 11px;
+    color: var(--accent);
+    margin-bottom: 4px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .pk-heatmap-label .pk-status {
+    font-size: 10px;
+    padding: 1px 6px;
+    border-radius: 3px;
+  }
+  .pk-status.perfect { background: rgba(22,163,74,.1);  color: var(--insert); }
+  .pk-status.partial { background: rgba(202,138,4,.1);  color: var(--warn); }
+
+  /* ── scrollbar ── */
+  .panel-body::-webkit-scrollbar { width:6px; }
+  .panel-body::-webkit-scrollbar-track { background:var(--surface); }
+  .panel-body::-webkit-scrollbar-thumb { background:#c9cdd3; border-radius:3px; }
+  .order-sequence::-webkit-scrollbar { height:5px; }
+  .order-sequence::-webkit-scrollbar-thumb { background:#c9cdd3; border-radius:3px; }
+
+  /* ── info banner ── */
+  .info-banner {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-left: 4px solid var(--accent);
+    border-radius: 6px;
+    padding: 14px 18px;
+    margin-bottom: 18px;
+    font-size: 12px;
+    line-height: 1.65;
+    box-shadow: 0 1px 3px rgba(0,0,0,.06);
+  }
+  .info-banner summary {
+    cursor: pointer;
+    font-weight: 700;
+    font-size: 13px;
+    color: var(--accent);
+    user-select: none;
+    list-style: none;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .info-banner summary::-webkit-details-marker { display: none; }
+  .info-banner summary::before {
+    content: '▸';
+    display: inline-block;
+    transition: transform .2s;
+    font-size: 11px;
+  }
+  .info-banner[open] summary::before { transform: rotate(90deg); }
+  .info-banner .banner-body {
+    margin-top: 12px;
+    color: var(--text);
+  }
+  .info-banner .banner-body p {
+    margin-bottom: 10px;
+  }
+  .info-banner .banner-section {
+    font-weight: 700;
+    color: var(--accent);
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: .6px;
+    margin: 14px 0 6px;
+  }
+  .info-banner .banner-section:first-child { margin-top: 0; }
+  .info-banner code {
+    background: var(--bg);
+    border: 1px solid var(--border);
+    padding: 1px 5px;
+    border-radius: 3px;
+    font-size: 11px;
+    font-family: var(--mono);
+  }
+  .info-banner .note {
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    padding: 10px 14px;
+    margin-top: 10px;
+    font-size: 11px;
+    color: var(--muted);
+  }
+  .info-banner .note strong { color: var(--warn); }
+
+  /* ── footer ── */
+  footer {
+    text-align: center;
+    font-size: 11px;
+    color: var(--muted);
+    padding-top: 10px;
+  }
+  footer span { color: var(--accent); }
+</style>
+</head>
+<body>
+
+<header>
+  <h1><span>ScyllaDB</span> Alternator Streams Demo</h1>
+  <div class="header-controls">
+    <button class="toggle-btn active" id="refresh-toggle" onclick="toggleRefresh()">
+      <span class="icon" id="toggle-icon">&#9654;</span>
+      <span id="toggle-label">Auto-refresh ON</span>
+    </button>
+    <div class="status">
+      <div class="dot" id="dot"></div>
+      <span id="timer">refreshing in 10s</span>
+    </div>
+  </div>
+</header>
+
+<!-- ─── INFO BANNER ─── -->
+<details class="info-banner" open>
+  <summary>How this demo checks stream ordering &amp; what to expect from Alternator CDC</summary>
+  <div class="banner-body">
+
+    <div class="banner-section">Alternator CDC vs DynamoDB Streams</div>
+    <p>
+      ScyllaDB Alternator implements DynamoDB Streams on top of its CDC (Change Data Capture) subsystem.
+      Unlike DynamoDB — which emits a single clean <code>INSERT</code> event per <code>PutItem</code> —
+      Alternator's CDC may surface a single write as a <code>REMOVE</code> + <code>MODIFY</code> pair,
+      or as a <code>MODIFY</code> instead of <code>INSERT</code>. This is expected behavior.
+      <code>REMOVE</code> events carry no <code>NewImage</code>, so fields like <code>seq</code> appear as
+      <code>?</code> in the stream log. These events are real CDC artifacts, not data loss.
+    </p>
+
+    <div class="banner-section">Order checking logic</div>
+    <p>
+      The order analysis groups records by <strong>partition key</strong> (<code>pk</code>) because
+      DynamoDB and Alternator only guarantee event ordering <em>within a single partition</em> — not
+      across different partitions. For each partition, the check works as follows:
+    </p>
+    <p>
+      Walk the stream events for that partition in the order the consumer received them.
+      Maintain a <code>maxSeen</code> sequence number (starts at &minus;1). For each event whose
+      <code>seq</code> is parseable: if <code>seq &ge; maxSeen</code>, mark it <strong style="color:var(--insert);">in-order</strong>
+      and update <code>maxSeen</code>; otherwise mark it <strong style="color:var(--danger);">out-of-order</strong>.
+      This is a <em>monotonic-increase test</em> — it answers: "would a consumer processing this stream ever see
+      an older record after a newer one within the same partition?"
+    </p>
+
+    <div class="note">
+      <strong>Why some partitions show "missing" even when 500/500 are consumed:</strong>
+      The total consumed count includes all event types (INSERT, MODIFY, REMOVE).
+      The per-partition analysis only matches events where <code>seq</code> is present in
+      <code>NewImage</code>. <code>REMOVE</code>-type CDC artifacts lack <code>NewImage</code>,
+      so their <code>seq</code> is unparseable — they count toward the total but not toward
+      any partition's matched set. This is why a partition can show "missing" or "pending"
+      even when the global totals balance.
+    </div>
+
+  </div>
+</details>
+
+<!-- ─── INSERTER STATUS / DIAGNOSTICS ─── -->
+<div class="panel" id="status-panel">
+  <div class="panel-head">
+    <div class="label">
+      <span class="badge badge-status">STATUS</span>
+      Inserter diagnostics
+    </div>
+  </div>
+  <div class="panel-body" style="max-height:15vh;">
+    <pre id="status-pre">(waiting for inserter …)</pre>
+  </div>
+</div>
+
+<!-- ─── ORDER ANALYSIS ─── -->
+<div class="panel" id="order-panel">
+  <div class="panel-head">
+    <div class="label">
+      <span class="badge badge-order">ORDER ANALYSIS</span>
+      Per-partition ordering check (within each pk)
+    </div>
+    <div class="count" id="order-summary">waiting for data …</div>
+  </div>
+  <div class="order-stats" id="order-stats">
+    <div class="stat-card">
+      <div class="stat-label">Partitions</div>
+      <div class="stat-value" id="stat-partitions">—</div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">Inserted</div>
+      <div class="stat-value" id="stat-inserted">—</div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">Consumed</div>
+      <div class="stat-value" id="stat-consumed">—</div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">In Order (per pk)</div>
+      <div class="stat-value" id="stat-in-order">—</div>
+      <div class="stat-detail" id="stat-in-order-pct"></div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">Out of Order (per pk)</div>
+      <div class="stat-value" id="stat-out-order">—</div>
+      <div class="stat-detail" id="stat-out-order-pct"></div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">Partitions 100% Ordered</div>
+      <div class="stat-value" id="stat-perfect-pks">—</div>
+      <div class="stat-detail" id="stat-perfect-pks-detail"></div>
+    </div>
+  </div>
+  <!-- per-PK breakdown table -->
+  <div style="padding:0 16px 10px; overflow-x:auto;">
+    <table id="pk-table" style="width:100%; border-collapse:collapse; font-size:12px; display:none;">
+      <thead>
+        <tr style="border-bottom:1px solid var(--border); text-align:left;">
+          <th style="padding:8px 10px; color:var(--muted); font-weight:600;">Partition Key</th>
+          <th style="padding:8px 10px; color:var(--muted); font-weight:600; text-align:right;">Inserted</th>
+          <th style="padding:8px 10px; color:var(--muted); font-weight:600; text-align:right;">Consumed</th>
+          <th style="padding:8px 10px; color:var(--muted); font-weight:600; text-align:right;">In Order</th>
+          <th style="padding:8px 10px; color:var(--muted); font-weight:600; text-align:right;">Out of Order</th>
+          <th style="padding:8px 10px; color:var(--muted); font-weight:600; text-align:right;">Missing</th>
+          <th style="padding:8px 10px; color:var(--muted); font-weight:600; text-align:right;">Longest Run</th>
+          <th style="padding:8px 10px; color:var(--muted); font-weight:600;">Status</th>
+        </tr>
+      </thead>
+      <tbody id="pk-table-body"></tbody>
+    </table>
+  </div>
+  <!-- per-PK heatmaps -->
+  <div class="order-sequence" id="order-seq-section" style="display:none;">
+    <div class="seq-label">Per-partition stream order &nbsp; <span style="color:var(--insert);">&#9632;</span> in-order &nbsp; <span style="color:var(--danger);">&#9632;</span> out-of-order</div>
+    <div id="pk-heatmaps"></div>
+  </div>
+</div>
+
+<!-- ─── STREAM CONSUMER ─── -->
+<div class="panel">
+  <div class="panel-head">
+    <div class="label">
+      <span class="badge badge-stream">STREAM CONSUMER</span>
+      DynamoDB Streams → consumed events
+    </div>
+    <div class="count" id="stream-count">0 events</div>
+  </div>
+  <div class="panel-body" id="stream-body">
+    <pre id="stream-pre">(waiting for data …)</pre>
+  </div>
+</div>
+
+<!-- ─── INSERT LOG ─── -->
+<div class="panel">
+  <div class="panel-head">
+    <div class="label">
+      <span class="badge badge-insert">INSERT LOG</span>
+      Records written via Alternator LB
+    </div>
+    <div class="count" id="insert-count">0 records</div>
+  </div>
+  <div class="panel-body" id="insert-body">
+    <pre id="insert-pre">(waiting for data …)</pre>
+  </div>
+</div>
+
+<footer>
+  3-node ScyllaDB Alternator cluster &nbsp;·&nbsp;
+  Client-side load-balanced inserts &nbsp;·&nbsp;
+  <span id="footer-refresh-status">Auto-refresh every 10 s</span>
+</footer>
+
+<script>
+/* ── Refresh control ── */
+const REFRESH_INTERVAL = 10;
+let countdown = REFRESH_INTERVAL;
+let autoRefresh = true;
+
+function toggleRefresh() {
+  autoRefresh = !autoRefresh;
+  const btn  = document.getElementById('refresh-toggle');
+  const icon = document.getElementById('toggle-icon');
+  const lbl  = document.getElementById('toggle-label');
+  const dot  = document.getElementById('dot');
+  const foot = document.getElementById('footer-refresh-status');
+
+  if (autoRefresh) {
+    btn.classList.add('active');
+    icon.innerHTML = '&#9654;';
+    lbl.textContent = 'Auto-refresh ON';
+    dot.classList.remove('paused');
+    countdown = 0;
+    foot.textContent = 'Auto-refresh every 10 s';
+  } else {
+    btn.classList.remove('active');
+    icon.innerHTML = '&#9646;&#9646;';
+    lbl.textContent = 'Auto-refresh OFF';
+    dot.classList.add('paused');
+    document.getElementById('timer').textContent = 'paused';
+    foot.textContent = 'Auto-refresh paused';
+  }
+}
+
+/* ─────────────────────────────────────────────────────────────────────────────
+   ORDER ANALYSIS — per partition key
+   
+   Insert log format:  seq|pk|sk|timestamp_ns|payload
+   Stream log format:  consumed_at|event_type|pk|sk|seq|payload
+   
+   For each distinct pk value:
+     1. Collect insert seq numbers in insertion order   → expected order
+     2. Collect stream seq numbers in consumption order  → actual order
+     3. Walk the stream sequence; a record is "in order" if its seq is
+        greater than the max seq previously seen FOR THAT PARTITION.
+        This is the monotonic-increase test scoped to a single pk.
+   ────────────────────────────────────────────────────────────────────────── */
+function analyzeOrder(insertText, streamText) {
+  const insertLines = insertText.trim().split('\n').filter(l => l && !l.startsWith('seq|'));
+  const streamLines = streamText.trim().split('\n').filter(l => l && !l.startsWith('consumed_at|'));
+
+  if (insertLines.length === 0) return null;
+
+  // ── Group inserts by pk ──
+  // Each entry: { seq, pk }
+  const insertsByPk = {};   // pk → [seq, seq, …] in insertion order
+  for (const line of insertLines) {
+    const parts = line.split('|');
+    const seq = parseInt(parts[0], 10);
+    const pk  = parts[1];
+    if (isNaN(seq) || !pk) continue;
+    if (!insertsByPk[pk]) insertsByPk[pk] = [];
+    insertsByPk[pk].push(seq);
+  }
+
+  // ── Group stream events by pk ──
+  const streamByPk = {};    // pk → [seq, seq, …] in consumption order
+  for (const line of streamLines) {
+    const parts = line.split('|');
+    const pk  = parts[2];   // consumed_at|event_type|pk|sk|seq|payload
+    const seq = parseInt(parts[4], 10);
+    if (isNaN(seq) || !pk) continue;
+    if (!streamByPk[pk]) streamByPk[pk] = [];
+    streamByPk[pk].push(seq);
+  }
+
+  // ── Analyze each partition ──
+  const allPks = Object.keys(insertsByPk).sort();
+  const perPk = {};
+  let totalInserted = 0, totalConsumed = 0, totalInOrder = 0, totalOutOrder = 0;
+  let perfectPks = 0;
+
+  for (const pk of allPks) {
+    const insertSeqs = insertsByPk[pk];
+    const streamSeqs = streamByPk[pk] || [];
+    const insertSet  = new Set(insertSeqs);
+
+    // Only consider stream seqs that correspond to known inserts for this pk
+    const consumed = streamSeqs.filter(s => insertSet.has(s));
+    const consumedSet = new Set(consumed);
+    const missing  = insertSeqs.filter(s => !consumedSet.has(s));
+
+    // Monotonic increase test within this partition
+    let inOrder = 0, outOrder = 0, maxSeen = -1;
+    const orderFlags = [];
+    for (const seq of consumed) {
+      if (seq >= maxSeen) {
+        inOrder++;
+        maxSeen = seq;
+        orderFlags.push(true);
+      } else {
+        outOrder++;
+        orderFlags.push(false);
+      }
+    }
+
+    // Longest consecutive in-order run
+    let longestRun = 0, currentRun = 0;
+    for (const flag of orderFlags) {
+      if (flag) { currentRun++; longestRun = Math.max(longestRun, currentRun); }
+      else { currentRun = 0; }
+    }
+
+    const isPerfect = consumed.length > 0 && outOrder === 0;
+    if (isPerfect) perfectPks++;
+
+    perPk[pk] = {
+      inserted: insertSeqs.length,
+      consumed: consumed.length,
+      inOrder,
+      outOrder,
+      missing: missing.length,
+      longestRun,
+      orderFlags,
+      consumedSeqs: consumed,
+      perfect: isPerfect,
+    };
+
+    totalInserted += insertSeqs.length;
+    totalConsumed += consumed.length;
+    totalInOrder  += inOrder;
+    totalOutOrder += outOrder;
+  }
+
+  return { allPks, perPk, totalInserted, totalConsumed, totalInOrder, totalOutOrder, perfectPks };
+}
+
+/* ── Render ── */
+function renderOrderAnalysis(result) {
+  if (!result) {
+    document.getElementById('order-summary').textContent = 'waiting for data …';
+    return;
+  }
+
+  const { allPks, perPk, totalInserted, totalConsumed, totalInOrder, totalOutOrder, perfectPks } = result;
+  const pctIn  = totalConsumed > 0 ? ((totalInOrder / totalConsumed) * 100).toFixed(1) : '0.0';
+  const pctOut = totalConsumed > 0 ? ((totalOutOrder / totalConsumed) * 100).toFixed(1) : '0.0';
+
+  // Summary badge
+  const summaryEl = document.getElementById('order-summary');
+  if (totalConsumed === 0) {
+    summaryEl.textContent = 'no stream events yet';
+  } else if (totalOutOrder === 0) {
+    summaryEl.innerHTML = '<span style="color:var(--insert);">&#10003; all partitions in order</span>';
+  } else {
+    summaryEl.innerHTML = `<span style="color:var(--warn);">${pctIn}% in order across ${allPks.length} partitions</span>`;
+  }
+
+  // Aggregate stat cards
+  document.getElementById('stat-partitions').textContent = allPks.length;
+  document.getElementById('stat-inserted').textContent = totalInserted;
+  document.getElementById('stat-consumed').textContent = totalConsumed;
+  document.getElementById('stat-consumed').className = 'stat-value ' + (totalConsumed === totalInserted ? 'good' : 'warn');
+
+  document.getElementById('stat-in-order').textContent = totalInOrder;
+  document.getElementById('stat-in-order').className = 'stat-value good';
+  document.getElementById('stat-in-order-pct').textContent = totalConsumed > 0 ? `${pctIn}% of consumed` : '';
+
+  document.getElementById('stat-out-order').textContent = totalOutOrder;
+  document.getElementById('stat-out-order').className = 'stat-value ' + (totalOutOrder === 0 ? 'good' : 'warn');
+  document.getElementById('stat-out-order-pct').textContent = totalConsumed > 0 ? `${pctOut}% of consumed` : '';
+
+  document.getElementById('stat-perfect-pks').textContent = perfectPks;
+  document.getElementById('stat-perfect-pks').className = 'stat-value ' + (perfectPks === allPks.length ? 'good' : 'warn');
+  document.getElementById('stat-perfect-pks-detail').textContent = `of ${allPks.length} partitions`;
+
+  // ── Per-PK table ──
+  const table = document.getElementById('pk-table');
+  const tbody = document.getElementById('pk-table-body');
+  if (totalConsumed > 0) {
+    table.style.display = 'table';
+    let rows = '';
+    for (const pk of allPks) {
+      const p = perPk[pk];
+      const pctPkIn = p.consumed > 0 ? ((p.inOrder / p.consumed) * 100).toFixed(0) : '—';
+      const statusIcon = p.perfect
+        ? '<span style="color:var(--insert);">&#10003; OK</span>'
+        : (p.consumed === 0
+          ? '<span style="color:var(--muted);">pending</span>'
+          : `<span style="color:var(--warn);">${pctPkIn}%</span>`);
+      rows += `<tr style="border-bottom:1px solid var(--border);">
+        <td style="padding:6px 10px; color:var(--accent);">${pk}</td>
+        <td style="padding:6px 10px; text-align:right;">${p.inserted}</td>
+        <td style="padding:6px 10px; text-align:right; color:${p.consumed===p.inserted?'var(--insert)':'var(--warn)'};">${p.consumed}</td>
+        <td style="padding:6px 10px; text-align:right; color:var(--insert);">${p.inOrder}</td>
+        <td style="padding:6px 10px; text-align:right; color:${p.outOrder===0?'var(--insert)':'var(--danger)'};">${p.outOrder}</td>
+        <td style="padding:6px 10px; text-align:right; color:${p.missing===0?'var(--insert)':'var(--warn)'};">${p.missing}</td>
+        <td style="padding:6px 10px; text-align:right;">${p.longestRun}</td>
+        <td style="padding:6px 10px;">${statusIcon}</td>
+      </tr>`;
+    }
+    tbody.innerHTML = rows;
+  } else {
+    table.style.display = 'none';
+  }
+
+  // ── Per-PK heatmaps ──
+  const seqSection = document.getElementById('order-seq-section');
+  const heatmaps = document.getElementById('pk-heatmaps');
+  if (totalConsumed > 0) {
+    seqSection.style.display = 'block';
+    let html = '';
+    for (const pk of allPks) {
+      const p = perPk[pk];
+      if (p.consumed === 0) continue;
+      const statusCls = p.perfect ? 'perfect' : 'partial';
+      const statusTxt = p.perfect ? '&#10003;' : `${((p.inOrder/p.consumed)*100).toFixed(0)}%`;
+      html += `<div class="pk-heatmap-row">`;
+      html += `<div class="pk-heatmap-label">${pk} <span class="pk-status ${statusCls}">${statusTxt}</span></div>`;
+      html += `<div class="seq-row">`;
+      const limit = Math.min(p.consumed, 60);
+      for (let i = 0; i < limit; i++) {
+        const cls = p.orderFlags[i] ? 'in-order' : 'out-order';
+        html += `<div class="seq-cell ${cls}" title="${pk} seq ${p.consumedSeqs[i]} (#${i+1})">${p.consumedSeqs[i]}</div>`;
+      }
+      if (p.consumed > 60) {
+        html += `<div class="seq-cell missing" title="${p.consumed - 60} more">+${p.consumed - 60}</div>`;
+      }
+      html += `</div></div>`;
+    }
+    heatmaps.innerHTML = html;
+  } else {
+    seqSection.style.display = 'none';
+  }
+}
+
+/* ── Data fetch ── */
+function refresh() {
+  fetch('/api/data')
+    .then(r => r.json())
+    .then(d => {
+      document.getElementById('status-pre').textContent  = d.status  || '(waiting for inserter …)';
+      document.getElementById('stream-pre').textContent  = d.stream  || '(no data yet)';
+      document.getElementById('insert-pre').textContent  = d.inserts || '(no data yet)';
+      document.getElementById('stream-count').textContent = d.stream_total + ' events';
+      document.getElementById('insert-count').textContent = d.inserts_total + ' records';
+
+      if (d.inserts_total > 0) {
+        document.getElementById('status-panel').style.display = 'none';
+      }
+
+      renderOrderAnalysis(analyzeOrder(d.inserts || '', d.stream || ''));
+
+      document.getElementById('stream-body').scrollTop = 999999;
+      document.getElementById('insert-body').scrollTop = 999999;
+    })
+    .catch(() => {});
+  countdown = REFRESH_INTERVAL;
+}
+
+/* ── Tick ── */
+setInterval(() => {
+  if (!autoRefresh) return;
+  countdown--;
+  if (countdown <= 0) { refresh(); return; }
+  document.getElementById('timer').textContent = `refreshing in ${countdown}s`;
+}, 1000);
+
+refresh();
+</script>
+</body>
+</html>
